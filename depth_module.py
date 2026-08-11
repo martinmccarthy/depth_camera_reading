@@ -1,32 +1,62 @@
+import numpy as np
 import pyrealsense2 as rs
 import time
+import cv2
+import threading
 
-pipeline = rs.pipeline()
-pipeline.start()
+WIDTH = 640
+HEIGHT = 480
+RELATIVE_DISTANCE_THRESHOLD = 0.005
+SUB_IMAGE_WEIGHT_X = 0.125
+SUB_IMAGE_WEIGHT_Y = 0.5
+SUB_IMAGE_THRESHOLD = SUB_IMAGE_WEIGHT_X*WIDTH*SUB_IMAGE_WEIGHT_Y*HEIGHT
 
-try:
-    while True:
-        # Create a pipeline object. This object configures the streaming camera and owns it's handle
-        frames = pipeline.wait_for_frames()
-        depth = frames.get_depth_frame()
-        if not depth: continue
+is_in_frame = False
 
-        # Print a simple text-based representation of the image, by breaking it into 10x20 pixel regions and approximating the coverage of pixels within one meter
-        coverage = [0]*64
-        for y in range(480):
-            for x in range(640):
-                dist = depth.get_distance(x, y)
-                if 0 < dist and dist < 1:
-                    coverage[x//10] += 1
 
-            if y%20 == 19:
-                line = ""
-                for c in coverage:
-                    line += " .:nhBXWW"[c//25]
-                coverage = [0]*64
-                print(line)
+def _run():
+    global is_in_frame
 
-        time.sleep(0.05)
+    pipeline = rs.pipeline()
+    pipeline.start()
 
-finally:
-    pipeline.stop()
+    try:
+        while True:
+            # Create a pipeline object. This object configures the streaming camera and owns it's handle
+            frames = pipeline.wait_for_frames()
+            depth = frames.get_depth_frame()
+            color_frame = frames.get_color_frame()
+            if not depth: continue
+
+            depth_image = np.asanyarray(depth.get_data())
+            color_image = np.asanyarray(color_frame.get_data())
+            depth_colormap = cv2.applyColorMap(cv2.convertScaleAbs(depth_image, alpha=0.03), cv2.COLORMAP_JET)
+            depth_colormap_dim = depth_colormap.shape
+            color_colormap_dim = color_image.shape
+
+            current_threshold = 0
+            for y in range(HEIGHT):
+                for x in range(WIDTH):
+                    dist = depth.get_distance(x, y)
+                    if dist <= RELATIVE_DISTANCE_THRESHOLD:
+                        current_threshold += 1
+
+            is_in_frame = current_threshold >= SUB_IMAGE_THRESHOLD
+
+            time.sleep(0.05)
+            if depth_colormap_dim != color_colormap_dim:
+                resized_color_image = cv2.resize(color_image, dsize=(depth_colormap_dim[1], depth_colormap_dim[0]), interpolation=cv2.INTER_AREA)
+                images = np.hstack((resized_color_image, depth_colormap))
+            else:
+                images = np.hstack((color_image, depth_colormap))
+
+            cv2.namedWindow('RealSense', cv2.WINDOW_AUTOSIZE)
+            cv2.imshow('RealSense', images)
+            cv2.waitKey(1)
+
+    finally:
+        pipeline.stop()
+
+
+_thread = threading.Thread(target=_run, daemon=True)
+_thread.start()
